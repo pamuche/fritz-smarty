@@ -15,21 +15,39 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "de.smarty.fritz"
+        applicationId = "de.caromina.heat"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
         // Dev-only prefill (from untracked local.properties); the app stores real creds encrypted.
         buildConfigField("String", "DEV_HOST", "\"${localProps.getProperty("FRITZ_HOST", "fritz.box")}\"")
         buildConfigField("String", "DEV_USER", "\"${localProps.getProperty("FRITZ_USER", "")}\"")
         buildConfigField("String", "DEV_PASS", "\"${localProps.getProperty("FRITZ_PASS", "")}\"")
     }
 
+    signingConfigs {
+        // Keystore + passwords live in the untracked local.properties (see README).
+        localProps.getProperty("RELEASE_STORE_FILE")?.let { path ->
+            create("release") {
+                storeFile = file(path)
+                storePassword = localProps.getProperty("RELEASE_STORE_PASSWORD")
+                keyAlias = localProps.getProperty("RELEASE_KEY_ALIAS")
+                keyPassword = localProps.getProperty("RELEASE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             buildConfigField("String", "DEV_USER", "\"\"")
             buildConfigField("String", "DEV_PASS", "\"\"")
         }
@@ -57,6 +75,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303") // real org.json for JVM unit tests (Android stubs throw)

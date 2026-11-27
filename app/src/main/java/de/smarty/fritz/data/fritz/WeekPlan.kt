@@ -96,6 +96,11 @@ data class HkrSettings(
     val plan: WeekPlan,
     val timerControl: Boolean,
 ) {
+    /** Holiday period slots 1..4 that are switched on. */
+    val enabledHolidaySlots: List<Int> get() = (1..4).filter { fields["Holiday${it}Enabled"] == "1" }
+    /** A slot exists on this page and is free. */
+    val freeHolidaySlot: Int? get() = (1..4).firstOrNull { "Holiday${it}ID" in fields && fields["Holiday${it}Enabled"] != "1" }
+
     val comfort: Float get() = fields["Heiztemp"]?.toFloatOrNull() ?: OFF
     val eco: Float get() = fields["Absenktemp"]?.toFloatOrNull() ?: OFF
 

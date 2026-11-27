@@ -50,6 +50,9 @@ fun OverviewScreen(
             TopAppBar(
                 title = {},
                 actions = {
+                    IconButton(onClick = { vm.manualRefresh() }, enabled = !state.refreshing) {
+                        Icon(Icons.Outlined.Refresh, "Aktualisieren")
+                    }
                     IconButton(
                         onClick = vm::allOffNow,
                         enabled = !state.busy && state.thermostats.isNotEmpty(),
@@ -62,8 +65,8 @@ fun OverviewScreen(
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
         PullToRefreshBox(
-            isRefreshing = state.loading && state.thermostats.isEmpty(),
-            onRefresh = { vm.refresh() },
+            isRefreshing = state.refreshing || (state.loading && state.thermostats.isEmpty()),
+            onRefresh = { vm.manualRefresh() },
             modifier = Modifier.padding(pad),
         ) {
             LazyVerticalGrid(
@@ -85,7 +88,7 @@ fun OverviewScreen(
                     )
                 }
                 if (state.thermostats.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                    VacationCard(state.vacationActive, state.vacationSince, enabled = !state.busy, onToggle = vm::setVacation)
+                    VacationCard(state.vacation, state.vacationProgress, enabled = !state.busy, onStart = { vm.setVacation(it) }, onStop = { vm.setVacation(null) })
                 }
             }
         }
@@ -144,9 +147,15 @@ private fun Badge(icon: ImageVector) =
     Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
 
 @Composable
-private fun VacationCard(active: Boolean, since: Long?, enabled: Boolean, onToggle: (Boolean) -> Unit) {
-    val fmt = java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy, HH:mm")
-        .withZone(java.time.ZoneId.systemDefault())
+private fun VacationCard(
+    status: de.smarty.fritz.data.VacationStatus?,
+    progress: Pair<Float, String>?,
+    enabled: Boolean,
+    onStart: (java.time.LocalDateTime) -> Unit,
+    onStop: () -> Unit,
+) {
+    val active = status != null
+    var asking by remember { mutableStateOf(false) }
     ElevatedCard(
         Modifier.fillMaxWidth(),
         colors = if (active) CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
@@ -159,16 +168,69 @@ private fun VacationCard(active: Boolean, since: Long?, enabled: Boolean, onTogg
                 Text("Urlaub", style = MaterialTheme.typography.titleLarge)
                 Text(
                     when {
-                        active && since != null -> "Aktiv seit " + fmt.format(java.time.Instant.ofEpochMilli(since))
-                        active -> "Aktiv"
-                        else -> "Alle Thermostate dauerhaft aus – Wochenpläne werden gesichert und beim Ausschalten wiederhergestellt"
+                        status != null && status.overdue -> "Rückkehrzeit erreicht – wird wiederhergestellt, sobald die FRITZ!Box erreichbar ist"
+                        status != null -> "Heizung aus bis " + VacationFormat.format(status.untilDateTime)
+                        else -> "Alle Thermostate aus bis zum Rückkehrtag – Tasten am Thermostat bleiben bedienbar"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Spacer(Modifier.width(12.dp))
-            Switch(checked = active, onCheckedChange = onToggle, enabled = enabled)
+            if (progress != null) CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
+            else Switch(checked = active, enabled = enabled, onCheckedChange = { on -> if (on) asking = true else onStop() })
         }
+        progress?.let { (fraction, text) ->
+            Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    if (asking) VacationDialog(onDismiss = { asking = false }) { until -> asking = false; onStart(until) }
+}
+
+/** Duration in days; return time defaults to 10:00 and can be moved by the hour. */
+@Composable
+private fun VacationDialog(onDismiss: () -> Unit, onConfirm: (java.time.LocalDateTime) -> Unit) {
+    var days by remember { mutableStateOf(7) }
+    var hour by remember { mutableStateOf(10) }
+    val until = java.time.LocalDate.now().plusDays(days.toLong()).atTime(hour, 0)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.Luggage, null) },
+        title = { Text("Urlaub") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Stepper("Dauer", if (days == 1) "1 Tag" else "$days Tage",
+                    onMinus = { days = (days - 1).coerceAtLeast(1) }, onPlus = { days = (days + 1).coerceAtMost(300) },
+                    minusEnabled = days > 1, plusEnabled = days < 300)
+                Stepper("Rückkehr um", "%02d:00 Uhr".format(hour),
+                    onMinus = { hour = (hour - 1).coerceAtLeast(0) }, onPlus = { hour = (hour + 1).coerceAtMost(23) },
+                    minusEnabled = hour > 0, plusEnabled = hour < 23)
+                Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Text("Heizung aus bis", style = MaterialTheme.typography.labelMedium)
+                        Text(VacationFormat.format(until), style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+                Text("Komfort und Absenk werden auf Aus gestellt und zur Rückkehrzeit von der App wiederhergestellt " +
+                    "(Handy im Heimnetz nötig, sonst sobald es wieder verbunden ist). Vorher beenden: Schalter aus.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(until) }) { Text("Urlaub starten") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
+}
+
+@Composable
+private fun Stepper(label: String, value: String, onMinus: () -> Unit, onPlus: () -> Unit, minusEnabled: Boolean, plusEnabled: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        FilledTonalIconButton(onClick = onMinus, enabled = minusEnabled) { Icon(Icons.Outlined.Remove, "weniger") }
+        Text(value, Modifier.width(96.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            style = MaterialTheme.typography.titleMedium)
+        FilledTonalIconButton(onClick = onPlus, enabled = plusEnabled) { Icon(Icons.Outlined.Add, "mehr") }
     }
 }

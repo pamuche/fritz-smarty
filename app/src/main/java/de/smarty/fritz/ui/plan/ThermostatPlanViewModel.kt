@@ -16,7 +16,8 @@ data class ThermostatPlanState(
     val draft: PlanDraft? = null,
     val loadError: String? = null,
     val saving: Boolean = false,
-    val vacationActive: Boolean = false,
+    /** Vacation as set by this app (null = off). */
+    val vacation: de.smarty.fritz.data.VacationStatus? = null,
     val error: String? = null,
     val info: String? = null,
     /** Set after a successful save so the screen can close. */
@@ -31,7 +32,7 @@ class ThermostatPlanViewModel(private val fritz: FritzClient, vacation: Vacation
     val state: StateFlow<ThermostatPlanState> = _state
 
     init {
-        viewModelScope.launch { vacation.backup.collect { b -> _state.update { it.copy(vacationActive = b != null) } } }
+        viewModelScope.launch { vacation.status.collect { v -> _state.update { it.copy(vacation = v) } } }
         viewModelScope.launch {
             runCatching {
                 val t = fritz.thermostats().first { it.ain == ain }
@@ -53,11 +54,14 @@ class ThermostatPlanViewModel(private val fritz: FritzClient, vacation: Vacation
         viewModelScope.launch {
             _state.update { it.copy(saving = true, info = "Speichere …") }
             runCatching {
-                if (s.dirty) fritz.writeSettings(t.planOwnerId, d.plan, d.comfort, d.eco)
+                if (s.dirty) {
+                    if (s.vacation != null) fritz.writeSettings(t.planOwnerId, d.plan) // temperatures stay Aus until return
+                    else fritz.writeSettings(t.planOwnerId, d.plan, d.comfort, d.eco)
+                }
                 if (templateName != null) {
                     // A Vorlage targets devices; for a group use all its members.
                     val ids = t.group?.let { g -> fritz.thermostats().filter { it.group?.id == g.id }.map { it.id } } ?: listOf(t.id)
-                    fritz.createTemplate(templateName, ids, d.comfort, d.eco, d.plan)
+                    fritz.createTemplate(templateName, ids, d.plan)
                 }
             }.onSuccess {
                 _state.update {

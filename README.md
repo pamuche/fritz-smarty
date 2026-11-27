@@ -1,4 +1,4 @@
-# Smarty – FRITZ!Box Heizungssteuerung
+# CaRoMina Heat – FRITZ!Box Heizungssteuerung
 
 Android app (Kotlin, Jetpack Compose) for controlling FRITZ!DECT radiator thermostats (e.g. Comet DECT, FRITZ!DECT 301/302) through a FRITZ!Box on your home network. The app UI is in German.
 
@@ -8,15 +8,17 @@ Android app (Kotlin, Jetpack Compose) for controlling FRITZ!DECT radiator thermo
 - **Drag to set temperature**: drag a card (or the dial on the detail page) up/down in 0.5 °C steps. Below 8 °C becomes *Aus*, above 28 °C becomes *Max*.
 - **Jetzt alle aus** (power icon): switches every thermostat off once. The week plan takes over again at its next switch time.
 - **Urlaub** (vacation switch at the bottom of the overview):
-  - **On**: backs up the week plans and Komfort/Absenk temperatures of all thermostats (or their groups) on the phone, sets both temperatures to *Aus* and switches everything off. The date it was switched on is shown.
-  - **Off**: writes the backup back and sets each thermostat to the temperature its plan wants right now.
+  - **On**: asks for the duration in days and the return time (default **10:00**, the date is shown), then sets a FRITZ!OS holiday period ("Urlaubsschaltung", temperature *Aus*) on every thermostat or group. Week plans and Komfort/Absenk are **not changed**. A progress bar shows each step.
+  - The FRITZ!Box ends the period by itself at the return time, and the week plans continue automatically.
+  - **Off before the return time**: removes the app's holiday period right away. Holiday periods set elsewhere (e.g. in the FRITZ!Box web interface) are left alone.
+  - During the vacation, the detail page marks the week plan as paused.
 - **Detail page per thermostat**:
   - Dial and quick buttons (Aus / Absenk / Komfort / Max) and the time of the next scheduled change.
   - The currently configured week plan, read-only.
   - A chart of the last 24 hours and device information.
   - **Bearbeiten**: opens the week plan editor. Paint Komfort/Absenk periods with your finger in 15-minute steps, copy days, and set the temperatures. Save to the thermostat, optionally also as a FRITZ!Box Vorlage.
-  - **Vorlage wählen**: copies a Vorlage's plan and temperatures onto *this* thermostat only.
-- **Vorlagen** (bookmark icon): lists the FRITZ!Box Smart Home templates with their plans. You can create, edit, delete, and apply them. *Anwenden* applies a Vorlage to all of its thermostats.
+  - **Vorlage wählen**: copies a Vorlage's week plan onto *this* thermostat only. Its Komfort/Absenk temperatures stay unchanged.
+- **Vorlagen** (bookmark icon): lists the FRITZ!Box Smart Home templates with their week plans. You can create, edit, delete, and apply them. *Anwenden* applies a Vorlage to all of its thermostats. Vorlagen created in the app hold only the week plan (Komfort/Absenk periods); each thermostat keeps its own temperatures.
 - **Groups**: if a thermostat belongs to a FRITZ!Box thermostat group, its week plan is read and saved on the group.
 
 ## Requirements
@@ -50,7 +52,8 @@ Android app (Kotlin, Jetpack Compose) for controlling FRITZ!DECT radiator thermo
 - **Changes take up to 15 minutes to reach the thermostat.** Battery-powered DECT thermostats only wake up periodically to fetch changes from the FRITZ!Box. Pressing a button on the thermostat makes it sync immediately. The app shows the new value right away because the FRITZ!Box stores it immediately.
 - **Komfort/Absenk = Aus**: a week plan only heats if the Komfort temperature is set (above *Aus*).
 - **Editing a Vorlage re-creates it.** The FRITZ!Box can't modify a Vorlage, so saving creates a new one and deletes the old one, and its ID changes. Holiday or *Heizung aus* parts of a Vorlage are not kept when you edit it in the app (the editor warns about this).
-- **Urlaub keeps the week plans on the box** and only sets the temperatures to *Aus*. The backup is deleted only after a complete restore. If restoring fails, switch Urlaub off again to retry.
+- **Vorlagen contain no temperatures.** FRITZ!OS stores Vorlagen created by its wizard as on/off periods (on = Komfort, off = Absenk). Set the temperatures per thermostat under *Bearbeiten*.
+- **Urlaub uses one of the 4 FRITZ!OS holiday slots** per thermostat or group. The box stores day, month and hour without a year, so a vacation can last at most 300 days. If all 4 slots are taken, the app reports an error.
 
 ## Building the APK
 
@@ -93,7 +96,25 @@ Build:
 ./gradlew assembleDebug       # → app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`./gradlew assembleRelease` produces an unsigned release APK in `app/build/outputs/apk/release/`. Sign it with your own key (`apksigner`) before installing. Release builds never contain the `FRITZ_USER`/`FRITZ_PASS` prefill.
+### Signed release APK
+
+Add your keystore to `local.properties` (never commit it, and back up the keystore: without it you can't ship updates):
+
+```properties
+RELEASE_STORE_FILE=/home/<you>/.android/caromina-heat-release.jks
+RELEASE_STORE_PASSWORD=...
+RELEASE_KEY_ALIAS=caromina
+RELEASE_KEY_PASSWORD=...
+```
+
+Create a keystore if you don't have one:
+
+```bash
+keytool -genkeypair -keystore ~/.android/caromina-heat-release.jks -storetype PKCS12 \
+  -alias caromina -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=CaRoMina Heat"
+```
+
+Then run `./gradlew assembleRelease`. The output is `app/build/outputs/apk/release/app-release.apk`: signed, minified, not debuggable, and without the `FRITZ_USER`/`FRITZ_PASS` prefill. App ID `de.caromina.heat`. Debug builds use `de.caromina.heat.debug`, so both can be installed side by side.
 
 ## How it talks to the FRITZ!Box
 

@@ -22,11 +22,15 @@ data class OverviewState(
     /** Short feedback shown after pressing a switch. */
     val info: String? = null,
     val busy: Boolean = false,
-    /** When vacation mode was switched on (epoch ms), null = off. */
-    val vacationSince: Long? = null,
+    /** Manual pull-to-refresh in progress (keeps the spinner visible). */
+    val refreshing: Boolean = false,
+    /** Running vacation switch: (fraction 0..1, text); null = idle. */
+    val vacationProgress: Pair<Float, String>? = null,
+    /** Vacation mode state, null = off. */
+    val vacation: de.smarty.fritz.data.VacationStatus? = null,
 ) {
     fun targetOf(t: Thermostat) = pending[t.ain] ?: t.target
-    val vacationActive get() = vacationSince != null
+    val vacationActive get() = vacation != null
 }
 
 class OverviewViewModel(private val fritz: FritzClient, private val vacation: VacationManager) : ViewModel() {
@@ -36,8 +40,14 @@ class OverviewViewModel(private val fritz: FritzClient, private val vacation: Va
 
     init {
         viewModelScope.launch {
-            vacation.backup.collect { b -> _state.update { it.copy(vacationSince = b?.since) } }
+            vacation.status.collect { v -> _state.update { it.copy(vacation = v) } }
         }
+    }
+
+    fun manualRefresh() = viewModelScope.launch {
+        _state.update { it.copy(refreshing = true) }
+        refresh().join()
+        _state.update { it.copy(refreshing = false, info = if (it.error == null) "Aktualisiert" else it.info) }
     }
 
     fun refresh() = viewModelScope.launch {
@@ -58,10 +68,16 @@ class OverviewViewModel(private val fritz: FritzClient, private val vacation: Va
         commitJobs[ain]?.cancel()
         commitJobs[ain] = viewModelScope.launch {
             delay(600) // debounce rapid successive drags
-            runCatching { fritz.setTarget(ain, target) }
-                .onFailure { e -> _state.update { it.copy(error = "Temperatur konnte nicht gesetzt werden: ${e.message}") } }
+            val ok = runCatching { fritz.setTarget(ain, target) }
+                .onFailure { e ->
+                    // Snap the card back to the value the box really has, right away.
+                    _state.update {
+                        it.copy(pending = it.pending - ain,
+                            error = "Temperatur nicht gesetzt – zurückgesetzt (${e.message})")
+                    }
+                }.isSuccess
             refresh().join()
-            _state.update { it.copy(pending = it.pending - ain) }
+            if (ok) _state.update { it.copy(pending = it.pending - ain) }
         }
     }
 
@@ -76,25 +92,29 @@ class OverviewViewModel(private val fritz: FritzClient, private val vacation: Va
         _state.update { it.copy(busy = false) }
     }
 
-    fun setVacation(on: Boolean) = viewModelScope.launch {
+    /** [until] = return time when switching on; null when switching off. */
+    fun setVacation(until: java.time.LocalDateTime?) = viewModelScope.launch {
+        val on = until != null
         val list = _state.value.thermostats
-        _state.update {
-            it.copy(busy = true, info = if (on) "Sichere Wochenpläne und schalte alle Thermostate dauerhaft aus …"
-            else "Stelle Wochenpläne und Temperaturen wieder her …")
+        _state.update { it.copy(busy = true) }
+        val progress = { step: Int, total: Int, text: String ->
+            _state.update { it.copy(vacationProgress = step.toFloat() / total to "$step von $total: $text") }
         }
-        runCatching { if (on) vacation.activate(list) else vacation.restore() }
+        _state.update { it.copy(vacationProgress = 0f to if (on) "Starte Urlaub …" else "Beende Urlaub …") }
+        runCatching { if (until != null) vacation.activate(list, until, progress) else vacation.deactivate(progress) }
             .onSuccess {
                 _state.update {
-                    it.copy(info = if (on) "Urlaub aktiv – alle Thermostate aus, Wochenpläne gesichert"
-                    else "Willkommen zurück – Wochenpläne wiederhergestellt")
+                    it.copy(info = if (on) "Urlaub aktiv – Heizung aus bis ${VacationFormat.format(until!!)}"
+                    else "Urlaub beendet – Temperaturen wiederhergestellt")
                 }
             }
             .onFailure { e ->
                 _state.update {
-                    it.copy(error = (if (on) "Urlaub einschalten" else "Wiederherstellen") +
-                        " fehlgeschlagen: ${e.message}. Die Sicherung bleibt erhalten – bitte erneut versuchen.")
+                    it.copy(error = (if (on) "Urlaub starten" else "Urlaub beenden") +
+                        " fehlgeschlagen: ${e.message}. Die Sicherung bleibt erhalten – Schalter aus stellt wieder her.")
                 }
             }
+        _state.update { it.copy(vacationProgress = null) }
         refresh().join()
         _state.update { it.copy(busy = false) }
     }
@@ -102,4 +122,9 @@ class OverviewViewModel(private val fritz: FritzClient, private val vacation: Va
     fun dismissInfo() = _state.update { it.copy(info = null) }
 
     fun dismissError() = _state.update { it.copy(error = null) }
+}
+
+object VacationFormat {
+    private val fmt = java.time.format.DateTimeFormatter.ofPattern("EE dd.MM.yyyy, HH:mm 'Uhr'", java.util.Locale.GERMAN)
+    fun format(t: java.time.LocalDateTime): String = fmt.format(t)
 }

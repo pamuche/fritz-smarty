@@ -1,6 +1,7 @@
 package de.smarty.fritz.ui.detail
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -10,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 import de.smarty.fritz.data.fritz.Target
 import de.smarty.fritz.data.fritz.HkrSettings
@@ -59,8 +61,10 @@ fun DetailScreen(vm: DetailViewModel, title: String, onBack: () -> Unit, onEditP
             return@Scaffold
         }
         val target = state.target ?: t.target
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(state.refreshing, onRefresh = { vm.manualRefresh() },
+            modifier = Modifier.padding(pad)) {
         Column(
-            Modifier.padding(pad).verticalScroll(scroll, enabled = !dragging).padding(16.dp),
+            Modifier.fillMaxSize().verticalScroll(scroll, enabled = !dragging).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Box(
@@ -89,14 +93,33 @@ fun DetailScreen(vm: DetailViewModel, title: String, onBack: () -> Unit, onEditP
                     Text("Plan der Gruppe „${g.name}“", style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary)
                 }
+                // Holiday period active (from this app or set on the box) → the plan is paused.
+                val holidayUntil = state.vacation?.untilDateTime
+                if (t.holiday || holidayUntil != null) Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Luggage, null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text("Wochenplan pausiert – Urlaub", style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer)
+                            Text(
+                                (holidayUntil?.let { "Komfort und Absenk auf Aus bis " + de.smarty.fritz.ui.overview.VacationFormat.format(it) }
+                                    ?: "Urlaubszeitraum auf der FRITZ!Box aktiv") + ". Danach heizt der Plan wieder.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                        }
+                    }
+                }
+                val paused = t.holiday || holidayUntil != null
                 when {
-                    state.plan != null -> PlanPreview(state.plan!!)
+                    state.plan != null -> PlanPreview(state.plan!!, Modifier.alpha(if (paused) 0.4f else 1f))
                     state.planError != null -> Text(state.planError!!, color = MaterialTheme.colorScheme.error)
                     else -> Text("Lädt …", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (state.vacationActive) Text("Urlaub ist aktiv – Änderungen erst nach dem Urlaub.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                val canEdit = state.plan != null && !state.vacationActive && !state.busy
+                val canEdit = state.plan != null && !state.busy
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { choose = true }, enabled = canEdit && state.templates.isNotEmpty(),
                         modifier = Modifier.weight(1f)) {
@@ -112,9 +135,25 @@ fun DetailScreen(vm: DetailViewModel, title: String, onBack: () -> Unit, onEditP
                     onDismiss = { choose = false }) { tp -> vm.useTemplate(tp); choose = false }
             }
             Section("Letzte 24 Stunden") {
-                state.stats?.let { HistoryChart(it, target.celsius) } ?: Text("Lädt…")
+                state.stats?.let { HistoryChart(it, target.celsius, onScrubbing = { dragging = it }) } ?: Text("Lädt…")
             }
-            Section("Gerät") { DeviceInfo(t) }
+            Section("Gerät") {
+                DeviceInfo(t)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Tastensperre am Gerät")
+                        val onHoliday = t.holiday
+                        Text(if (onHoliday) "Während des Urlaubs sperrt die FRITZ!Box die Tasten automatisch – " +
+                                "danach wieder frei. App-Steuerung funktioniert weiter."
+                            else "Sperrt die Tasten am Thermostat. App und FRITZ!Box steuern weiter.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = state.buttonLock ?: t.buttonsLocked, onCheckedChange = vm::setButtonLock,
+                        enabled = !state.busy && state.buttonLock != null && !t.holiday)
+                }
+            }
+            TechDetails(t)
+        }
         }
     }
 }
@@ -136,15 +175,13 @@ private fun ChooseTemplateDialog(
                 templates.forEach { tp ->
                     ListItem(
                         headlineContent = { Text(tp.name) },
-                        supportingContent = {
-                            Text("Komfort ${HkrSettings.label(tp.comfort ?: HkrSettings.OFF)} · Absenk ${HkrSettings.label(tp.eco ?: HkrSettings.OFF)}")
-                        },
+                        supportingContent = { Text(tp.appliesLabel) },
                         modifier = Modifier.clickable { selected = tp },
                     )
                 }
             } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Plan und Temperaturen werden nur für „$target“ übernommen.")
-                PlanPreview(PlanDraft(s.plan!!, s.comfort ?: HkrSettings.OFF, s.eco ?: HkrSettings.OFF))
+                Text("Der Wochenplan wird nur für „$target“ übernommen. Komfort- und Absenktemperatur bleiben.")
+                PlanPreview(PlanDraft(s.plan!!, HkrSettings.OFF, HkrSettings.OFF), showTemperatures = false)
             }
         },
         confirmButton = {
@@ -184,14 +221,35 @@ private fun DeviceInfo(t: Thermostat) {
         Text(k, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(v)
     }
-    row("Modell", t.product)
-    row("Firmware", t.firmware)
-    row("AIN", t.ain)
     row("Batterie", t.battery?.let { "$it %" + if (t.batteryLow) " (schwach)" else "" } ?: "–")
     row("Komfort / Absenk", "${t.comfort.label()} / ${t.eco.label()}")
     row("Offset", "%+.1f°".format(t.offset))
     row("Fenster offen", if (t.windowOpen) "ja" else "nein")
     row("Urlaub / Sommer", "${if (t.holiday) "aktiv" else "–"} / ${if (t.summer) "aktiv" else "–"}")
-    row("Gesperrt", if (t.locked) "ja" else "nein")
+    row("App-Zugriff gesperrt", if (t.locked) "ja" else "nein")
     if (t.errorCode != 0) row("Fehlercode", t.errorCode.toString())
+}
+
+/** Model, firmware and AIN – rarely needed, so collapsed by default. */
+@Composable
+private fun TechDetails(t: Thermostat) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    ElevatedCard(onClick = { open = !open }, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp).animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Technische Details", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, if (open) "Zuklappen" else "Aufklappen")
+            }
+            if (open) {
+                @Composable fun row(k: String, v: String) = Row {
+                    Text(k, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(v)
+                }
+                row("Modell", t.product)
+                row("Firmware", t.firmware)
+                row("AIN", t.ain)
+                row("Geräte-ID", t.id)
+            }
+        }
+    }
 }

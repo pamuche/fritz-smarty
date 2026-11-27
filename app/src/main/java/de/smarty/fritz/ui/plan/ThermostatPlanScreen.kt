@@ -44,7 +44,7 @@ fun ThermostatPlanScreen(vm: ThermostatPlanViewModel, onClose: () -> Unit) {
             }
             return@Scaffold
         }
-        val editable = !state.vacationActive && !state.saving
+        val editable = !state.saving
         Column(
             Modifier.padding(pad).verticalScroll(rememberScrollState(), enabled = !painting).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -54,10 +54,10 @@ fun ThermostatPlanScreen(vm: ThermostatPlanViewModel, onClose: () -> Unit) {
                 Text("Plan der Gruppe „${g.name}“ – gilt für ${g.memberNames.joinToString(", ")}.",
                     color = MaterialTheme.colorScheme.primary)
             }
-            if (state.vacationActive) Text("Urlaub ist aktiv – bearbeiten erst nach dem Urlaub möglich.",
-                color = MaterialTheme.colorScheme.error)
 
-            PlanEditorBody(draft, editable, vm::change) { painting = it }
+            if (state.vacation != null) Text("Urlaub aktiv: Temperaturen sind bis zur Rückkehr gesperrt – der Plan kann bearbeitet werden.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            PlanEditorBody(draft, editable, vm::change, onPainting = { painting = it }, showTemperatures = state.vacation == null)
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = vm::discard, enabled = state.dirty && !state.saving, modifier = Modifier.weight(1f)) {
@@ -82,7 +82,7 @@ fun ThermostatPlanScreen(vm: ThermostatPlanViewModel, onClose: () -> Unit) {
             title = { Text("Als Vorlage sichern") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Legt auf der FRITZ!Box eine Vorlage mit diesem Plan und den Temperaturen an.")
+                    Text("Legt auf der FRITZ!Box eine Vorlage mit diesem Wochenplan an (ohne Temperaturen – die stellt jeder Thermostat selbst ein).")
                     OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Name der Vorlage") })
                 }
             },

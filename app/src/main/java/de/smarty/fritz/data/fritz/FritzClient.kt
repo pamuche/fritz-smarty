@@ -21,9 +21,11 @@ class FritzClient(
     private val credentials: suspend () -> Credentials,
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
         .build(),
 ) {
+    /** data.lua saves can take 10–20 s on a busy FRITZ!Box. */
+    private val slowHttp by lazy { http.newBuilder().readTimeout(40, TimeUnit.SECONDS).build() }
     private val mutex = Mutex()
     private var sid: String? = null
     private var sidHost: String? = null
@@ -123,7 +125,7 @@ class FritzClient(
             }.build()
             val req = Request.Builder().url(base(c.host).newBuilder().addPathSegment("data.lua").build()).post(body).build()
             return withContext(Dispatchers.IO) {
-                http.newCall(req).execute().use { r -> r.code to (r.body?.string() ?: "") }
+                slowHttp.newCall(req).execute().use { r -> r.code to (r.body?.string() ?: "") }
             }
         }
         try {
@@ -137,6 +139,11 @@ class FritzClient(
         }
     }
 
+    /** "Tastensperre am Heizkörperregler" – locks the buttons on the device itself. */
+    suspend fun setButtonLock(deviceId: String, locked: Boolean): HkrSettings =
+        writeSettings(deviceId, overrides = mapOf("locklocal" to if (locked) "on" else null),
+            verify = { ("locklocal" in it.fields) == locked })
+
     suspend fun readSettings(deviceId: String): HkrSettings =
         HkrPageParser.parse(deviceId, dataLua(mapOf("page" to "home_auto_hkr_edit", "device" to deviceId)))
 
@@ -144,7 +151,15 @@ class FritzClient(
      * Saves plan and/or comfort/eco temperatures. Re-reads the page first so every other setting
      * (name, holidays, summer period, window detection …) is sent back unchanged, then verifies by reading back.
      */
-    suspend fun writeSettings(deviceId: String, plan: WeekPlan? = null, comfort: Float? = null, eco: Float? = null): HkrSettings {
+    suspend fun writeSettings(
+        deviceId: String,
+        plan: WeekPlan? = null,
+        comfort: Float? = null,
+        eco: Float? = null,
+        /** Extra form values; a null value removes the field (e.g. an unticked checkbox). */
+        overrides: Map<String, String?> = emptyMap(),
+        verify: (HkrSettings) -> Boolean = { true },
+    ): HkrSettings {
         val current = readSettings(deviceId)
         val form = current.fields.filterKeys { !it.startsWith("timer_") }.toMutableMap()
         form["page"] = "home_auto_hkr_edit"
@@ -152,10 +167,12 @@ class FritzClient(
         comfort?.let { form["Heiztemp"] = fmt(it) }
         eco?.let { form["Absenktemp"] = fmt(it) }
         form += (plan ?: current.plan).toFormFields()
+        overrides.forEach { (k, v) -> if (v == null) form.remove(k) else form[k] = v }
         dataLua(form)
         val after = readSettings(deviceId)
-        val ok = after.plan == (plan ?: current.plan) &&
-            (comfort == null || after.comfort == comfort) && (eco == null || after.eco == eco)
+        // Only compare the plan if we changed it – the box may normalise an untouched plan slightly.
+        val ok = (plan == null || after.plan == plan) &&
+            (comfort == null || after.comfort == comfort) && (eco == null || after.eco == eco) && verify(after)
         if (!ok) throw FritzException("FRITZ!Box hat die Änderung nicht übernommen")
         return after
     }
@@ -174,13 +191,22 @@ class FritzClient(
 
     suspend fun applyTemplate(t: FritzTemplate) { aha("applytemplate", t.ain) }
 
-    /** Creates a thermostat Vorlage (week plan + Komfort/Absenk) like the web UI's wizard; returns the new template. */
-    suspend fun createTemplate(name: String, deviceIds: List<String>, comfort: Float, eco: Float, plan: WeekPlan): FritzTemplate {
+    /**
+     * Creates a thermostat Vorlage like the web UI's wizard; returns the new template.
+     * The week plan is stored as on = Komfort, off = Absenk; [comfort]/[eco] (both or neither) are stored as the
+     * template's "Temperatur" part, otherwise each thermostat keeps its own temperatures.
+     */
+    suspend fun createTemplate(name: String, deviceIds: List<String>, plan: WeekPlan, comfort: Float? = null, eco: Float? = null): FritzTemplate {
         val before = templates().map { it.id }.toSet()
         val form = linkedMapOf(
             "page" to "sh_templ_assi", "new_or_old" to "new", "selType" to "hkr", "templ_name" to name,
-            "overwrite_timer" to "on", "Heiztemp" to fmt(comfort), "Absenktemp" to fmt(eco), "apply" to "",
+            "optionHkr" to "option", "overwrite_timer" to "on", "apply" to "",
         )
+        if (comfort != null && eco != null) {
+            form["overwrite_temp"] = "on"
+            form["Heiztemp"] = fmt(comfort)
+            form["Absenktemp"] = fmt(eco)
+        }
         deviceIds.forEach { form["child_dev_$it"] = it }
         form += plan.toFormFields()
         dataLua(form)
@@ -189,8 +215,10 @@ class FritzClient(
     }
 
     /** The box can't edit a Vorlage in place: create the new version first, then delete the old one. */
-    suspend fun replaceTemplate(old: FritzTemplate, name: String, deviceIds: List<String>, comfort: Float, eco: Float, plan: WeekPlan): FritzTemplate {
-        val created = createTemplate(name, deviceIds, comfort, eco, plan)
+    suspend fun replaceTemplate(
+        old: FritzTemplate, name: String, deviceIds: List<String>, plan: WeekPlan, comfort: Float? = null, eco: Float? = null,
+    ): FritzTemplate {
+        val created = createTemplate(name, deviceIds, plan, comfort, eco)
         deleteTemplate(old)
         return created
     }

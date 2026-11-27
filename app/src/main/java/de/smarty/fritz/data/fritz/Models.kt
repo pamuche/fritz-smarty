@@ -49,7 +49,10 @@ data class Thermostat(
     val boost: Boolean,
     val holiday: Boolean,
     val summer: Boolean,
+    /** Manual access via app/UI disabled on the box → the app must not change the temperature. */
     val locked: Boolean,
+    /** Buttons on the thermostat itself are locked ("Tastensperre") – app control still works. */
+    val buttonsLocked: Boolean = false,
     val errorCode: Int,
     val nextChangeEpoch: Long?,
     val nextChangeTarget: Target?,

@@ -15,6 +15,7 @@ data class TemplatesState(
     val thermostats: List<Thermostat> = emptyList(),
     val loading: Boolean = true,
     val busy: Boolean = false,
+    val refreshing: Boolean = false,
     val error: String? = null,
     val info: String? = null,
 ) {
@@ -25,6 +26,12 @@ class TemplatesViewModel(private val fritz: FritzClient) : ViewModel() {
     private val _state = MutableStateFlow(TemplatesState())
     val state: StateFlow<TemplatesState> = _state
 
+
+    fun manualRefresh() = viewModelScope.launch {
+        _state.update { it.copy(refreshing = true) }
+        refresh().join()
+        _state.update { it.copy(refreshing = false, info = if (it.error == null) "Aktualisiert" else it.info) }
+    }
 
     fun refresh() = viewModelScope.launch {
         runCatching { fritz.thermostats() to fritz.templates() }

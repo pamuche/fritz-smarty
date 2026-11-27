@@ -25,6 +25,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.drawscope.Stroke
 import de.smarty.fritz.data.fritz.HkrSettings
 import de.smarty.fritz.data.fritz.WeekPlan
 import java.time.LocalDateTime
@@ -42,12 +46,12 @@ data class PlanDraft(val plan: WeekPlan, val comfort: Float, val eco: Float) {
 
 /** Read-only compact week view for the detail page. */
 @Composable
-fun PlanPreview(draft: PlanDraft, modifier: Modifier = Modifier) {
+fun PlanPreview(draft: PlanDraft, modifier: Modifier = Modifier, showTemperatures: Boolean = true) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Komfort ${HkrSettings.label(draft.comfort)} · Absenk ${HkrSettings.label(draft.eco)}",
+        if (showTemperatures) Text("Komfort ${HkrSettings.label(draft.comfort)} · Absenk ${HkrSettings.label(draft.eco)}",
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (draft.plan.isEmpty) {
-            Text("Kein Wochenplan – ganztägig Absenktemperatur", style = MaterialTheme.typography.bodyMedium)
+            Text("Kein Komfort-Zeitraum – ganztägig Absenktemperatur", style = MaterialTheme.typography.bodyMedium)
         }
         HourScale()
         val now = LocalDateTime.now()
@@ -60,13 +64,21 @@ fun PlanPreview(draft: PlanDraft, modifier: Modifier = Modifier) {
 
 /** Full editor: temperatures, brush, 7 paintable day rows with copy menu. */
 @Composable
-fun PlanEditorBody(draft: PlanDraft, editable: Boolean, onChange: (PlanDraft) -> Unit, onPainting: (Boolean) -> Unit) {
+fun PlanEditorBody(
+    draft: PlanDraft,
+    editable: Boolean,
+    onChange: (PlanDraft) -> Unit,
+    onPainting: (Boolean) -> Unit,
+    showTemperatures: Boolean = true,
+) {
     var brushComfort by remember { mutableStateOf(true) }
     val latest by rememberUpdatedState(draft)
     var strokeBase by remember { mutableStateOf<WeekPlan?>(null) }
 
-    TempStepper("Komfort", draft.comfort, editable, MaterialTheme.colorScheme.primary) { onChange(latest.withComfort(it)) }
-    TempStepper("Absenk", draft.eco, editable, MaterialTheme.colorScheme.surfaceVariant) { onChange(latest.withEco(it)) }
+    if (showTemperatures) {
+        TempStepper("Komfort", draft.comfort, editable, MaterialTheme.colorScheme.primary) { onChange(latest.withComfort(it)) }
+        TempStepper("Absenk", draft.eco, editable, MaterialTheme.colorScheme.surfaceVariant) { onChange(latest.withEco(it)) }
+    }
 
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         SegmentedButton(brushComfort, { brushComfort = true }, SegmentedButtonDefaults.itemShape(0, 2), enabled = editable,
@@ -90,6 +102,7 @@ fun PlanEditorBody(draft: PlanDraft, editable: Boolean, onChange: (PlanDraft) ->
             },
             onCopy = { to -> onChange(latest.copy(plan = latest.plan.copyDay(day, to))) },
             onClear = { onChange(latest.copy(plan = latest.plan.with(day, 0, WeekPlan.PER_DAY, false))) },
+            brushLabel = if (brushComfort) "Komfort" else "Absenk",
         )
     }
 }
@@ -133,16 +146,22 @@ private fun DayBar(
     onStroke: (Int, Int) -> Unit = { _, _ -> },
     onCopy: (List<Int>) -> Unit = {},
     onClear: () -> Unit = {},
+    brushLabel: String = "",
 ) {
     val comfortColor = MaterialTheme.colorScheme.primary
     val ecoColor = MaterialTheme.colorScheme.surfaceVariant
     val grid = MaterialTheme.colorScheme.outline.copy(alpha = .35f)
     val nowColor = MaterialTheme.colorScheme.error
+    val selColor = MaterialTheme.colorScheme.onSurface
     val haptic = LocalHapticFeedback.current
     val begin by rememberUpdatedState(onBegin)
     val strokeCb by rememberUpdatedState(onStroke)
     val painting by rememberUpdatedState(onPainting)
     var menu by remember { mutableStateOf(false) }
+    // Live selection while the finger is down: (startSlot, currentSlot) and finger x in px.
+    var sel by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var fingerX by remember { mutableStateOf(0f) }
+    val density = LocalDensity.current
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box {
@@ -158,8 +177,29 @@ private fun DayBar(
                 DropdownMenuItem({ Text("Tag leeren (nur Absenk)") }, { onClear(); menu = false })
             }
         }
+        Box(Modifier.weight(1f)) {
+        sel?.let { (a, b) ->
+            // Floating time label above the finger (Popup so it isn't clipped by the row above).
+            val labelWidth = with(density) { 150.dp.roundToPx() }
+            val above = with(density) { (height + 44.dp).roundToPx() }
+            Popup(offset = IntOffset((fingerX.toInt() - labelWidth / 2), -above + with(density) { height.roundToPx() })) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.width(150.dp),
+                ) {
+                    Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("${slotTime(minOf(a, b))} – ${slotTime(maxOf(a, b) + 1)}",
+                            style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.inverseOnSurface)
+                        Text("${WeekPlan.DAY_NAMES[day]} · $brushLabel", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = .8f))
+                    }
+                }
+            }
+        }
         Canvas(
-            Modifier.weight(1f).height(height).clip(RoundedCornerShape(if (height < 20.dp) 4.dp else 8.dp))
+            Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(if (height < 20.dp) 4.dp else 8.dp))
                 .pointerInput(editable) {
                     if (!editable) return@pointerInput
                     val slop = viewConfiguration.touchSlop
@@ -167,6 +207,8 @@ private fun DayBar(
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         val start = slotAt(down.position.x)
+                        fingerX = down.position.x
+                        sel = (start / 4 * 4) to (start / 4 * 4 + 3) // preview of a tap (one hour)
                         var dx = 0f; var dy = 0f
                         var drag = false
                         var last = -1
@@ -174,6 +216,7 @@ private fun DayBar(
                             val ev = awaitPointerEvent()
                             val p = ev.changes.firstOrNull { it.id == down.id } ?: break
                             if (!p.pressed) {
+                                sel = null
                                 if (drag) painting(false)
                                 else if (abs(dx) < slop && abs(dy) < slop) {
                                     val h = start / 4 * 4
@@ -184,12 +227,14 @@ private fun DayBar(
                             }
                             val d = p.positionChange(); dx += d.x; dy += d.y
                             if (!drag) {
-                                if (abs(dy) > slop && abs(dy) > abs(dx)) break // vertical → page scrolls
+                                if (abs(dy) > slop && abs(dy) > abs(dx)) { sel = null; break } // vertical → page scrolls
                                 if (abs(dx) > slop) { drag = true; painting(true); begin() }
                             }
                             if (drag) {
                                 p.consume()
                                 val cur = slotAt(p.position.x)
+                                fingerX = p.position.x.coerceIn(0f, size.width.toFloat())
+                                sel = start to cur
                                 if (cur != last) {
                                     last = cur
                                     strokeCb(start, cur)
@@ -211,6 +256,15 @@ private fun DayBar(
                 drawLine(grid, Offset(x, if (h % 6 == 0) 0f else size.height * .7f), Offset(x, size.height), 1.5f)
             }
             nowSlot?.let { drawLine(nowColor, Offset(it * w, 0f), Offset(it * w, size.height), 4f) }
+            sel?.let { (a, b) ->
+                val x0 = minOf(a, b) * w; val x1 = (maxOf(a, b) + 1) * w
+                drawRect(selColor, Offset(x0, 0f), Size(x1 - x0, size.height), style = Stroke(3.dp.toPx()))
+                drawLine(selColor, Offset(fingerX, 0f), Offset(fingerX, size.height), 2.dp.toPx())
+            }
+        }
         }
     }
 }
+
+/** Slot index → "HH:MM" (96 → "24:00"). */
+private fun slotTime(slot: Int) = "%02d:%02d".format(slot / 4, slot % 4 * 15)

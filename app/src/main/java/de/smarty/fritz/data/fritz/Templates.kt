@@ -98,7 +98,13 @@ object TemplateParser {
             val day = DAYS.indexOf(ts.optString("dayOfWeek")).takeIf { it >= 0 } ?: return@mapNotNull null
             val (h, m) = ts.optJSONObject("time")?.optString("startTime")?.split(":")?.let { it[0].toInt() to it[1].toInt() }
                 ?: return@mapNotNull null
-            val comfort = a.optJSONObject("description")?.optJSONObject("presetTemperature")?.optString("name") == "UPPER_TEMPERATURE"
+            // Wizard-made Vorlagen store SET_ON/SET_OFF (= Komfort/Absenk); web-UI copies of devices store presets.
+            val desc = a.optJSONObject("description")
+            val comfort = when (desc?.optString("action")) {
+                "SET_ON" -> true
+                "SET_OFF" -> false
+                else -> desc?.optJSONObject("presetTemperature")?.optString("name") == "UPPER_TEMPERATURE"
+            }
             (day * WeekPlan.PER_DAY + h * 4 + m / 15) to comfort
         }.sortedBy { it.first }
         if (points.isEmpty()) return WeekPlan()

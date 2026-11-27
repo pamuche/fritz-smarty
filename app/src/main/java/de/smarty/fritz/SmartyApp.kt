@@ -18,6 +18,6 @@ class SmartyApp : Application() {
         settings = SettingsStore(this)
         fritz = FritzClient(credentials = { settings.credentials.value })
         plans = PlanStore(this)
-        vacation = VacationManager(fritz, plans)
+        vacation = VacationManager(this, fritz, plans)
     }
 }

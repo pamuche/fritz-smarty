@@ -51,7 +51,8 @@ fun TemplatesScreen(vm: TemplatesViewModel, message: String?, onBack: () -> Unit
         },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { pad ->
-        PullToRefreshBox(state.loading, onRefresh = { vm.refresh() }, Modifier.padding(pad)) {
+        PullToRefreshBox(state.refreshing || (state.loading && state.templates.isEmpty()),
+            onRefresh = { vm.manualRefresh() }, Modifier.padding(pad)) {
             LazyColumn(
                 contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -102,13 +103,13 @@ fun TemplateCard(t: FritzTemplate, names: List<String>, enabled: Boolean, onAppl
             }
             if (t.appliesLabel.isNotEmpty()) Text(t.appliesLabel, style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary)
+            val temps = if (t.comfort != null || t.eco != null)
+                "Komfort ${t.comfort?.let(HkrSettings::label) ?: "–"} · Absenk ${t.eco?.let(HkrSettings::label) ?: "–"}" else null
+            temps?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
             t.plan?.let { p ->
                 de.smarty.fritz.ui.plan.PlanPreview(de.smarty.fritz.ui.plan.PlanDraft(p, t.comfort ?: 7.5f, t.eco ?: 7.5f),
-                    Modifier.padding(vertical = 4.dp))
+                    Modifier.padding(vertical = 4.dp), showTemperatures = false)
             }
-            if (t.plan == null && (t.comfort != null || t.eco != null)) Text(
-                "Komfort ${t.comfort?.let(HkrSettings::label) ?: "–"} · Absenk ${t.eco?.let(HkrSettings::label) ?: "–"}",
-                style = MaterialTheme.typography.bodyMedium)
             Text(names.joinToString(", ").ifEmpty { "Keine Thermostate" }, style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))
