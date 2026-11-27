@@ -11,6 +11,7 @@ import de.smarty.fritz.data.fritz.Thermostat
 import de.smarty.fritz.data.fritz.WeekPlan
 import de.smarty.fritz.data.local.HolidayRecord
 import de.smarty.fritz.data.local.PlanStore
+import de.smarty.fritz.data.local.SettingsStore
 import de.smarty.fritz.data.local.VacationBackup
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -32,7 +33,14 @@ data class VacationStatus(val since: Long, val until: Long) {
  * return time by a background job (needs the phone in the home network; retries until it succeeds).
  * Week plans are never touched, so plan edits made during the vacation are kept.
  */
-class VacationManager(private val context: Context, private val fritz: FritzClient, private val store: PlanStore) {
+class VacationManager(
+    private val context: Context,
+    private val boxId: String,
+    private val fritz: FritzClient,
+    private val store: PlanStore,
+) {
+    private val work get() = if (boxId == SettingsStore.LEGACY_ID) WORK else "$WORK-$boxId"
+
 
     val status: Flow<VacationStatus?> = combine(store.vacation, store.holiday) { v, h ->
         v?.let { VacationStatus(it.since, it.until) } ?: h?.let { VacationStatus(it.since, it.until) }
@@ -75,7 +83,7 @@ class VacationManager(private val context: Context, private val fritz: FritzClie
             remaining -= e
             store.setVacation(if (remaining.isEmpty()) null else b.copy(entries = remaining.toList()))
         }
-        WorkManager.getInstance(context).cancelUniqueWork(WORK)
+        WorkManager.getInstance(context).cancelUniqueWork(work)
     }
 
     /** Cleanup for holiday periods set by the previous app version. */
@@ -100,21 +108,26 @@ class VacationManager(private val context: Context, private val fritz: FritzClie
             .setInitialDelay(delay, TimeUnit.MILLISECONDS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR, 10, TimeUnit.MINUTES)
+            .setInputData(workDataOf(KEY_BOX to boxId))
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.REPLACE, req)
+        WorkManager.getInstance(context).enqueueUniqueWork(work, ExistingWorkPolicy.REPLACE, req)
     }
 
     /** Ends the vacation at the return time; retried (every 10 min, growing) until the box is reachable. */
     class RestoreWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
         override suspend fun doWork(): Result {
             val app = applicationContext as SmartyApp
-            return runCatching { app.vacation.deactivate() }
+            // Jobs from the single-box version carry no box id.
+            val boxId = inputData.getString(KEY_BOX) ?: SettingsStore.LEGACY_ID
+            if (app.settings.box(boxId) == null) return Result.success() // box was deleted
+            return runCatching { app.vacation(boxId).deactivate() }
                 .fold({ Result.success() }, { e -> Log.w("Smarty", "Urlaub automatisch beenden fehlgeschlagen", e); Result.retry() })
         }
     }
 
     companion object {
         private const val WORK = "vacation-restore"
+        private const val KEY_BOX = "box"
 
         fun targetNow(plan: WeekPlan, comfort: Float, eco: Float, now: LocalDateTime = LocalDateTime.now()): Target {
             val day = now.dayOfWeek.value - 1

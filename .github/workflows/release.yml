@@ -1,0 +1,113 @@
+name: Release
+
+# Push a tag like v1.2.3 -> signed APK on GitHub Releases + F-Droid repo on GitHub Pages.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: # rebuild the F-Droid repo from existing releases
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  APP_ID: de.smarty.fritz
+
+jobs:
+  build:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode keystore
+        run: echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      - name: Build signed APK
+        env:
+          VERSION_NAME: ${{ github.ref_name }}
+          RELEASE_STORE_FILE: ${{ runner.temp }}/release.jks
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          export VERSION_NAME="${VERSION_NAME#v}"
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "$APP_ID-$VERSION_NAME.apk"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.APP_ID }}-*.apk
+          generate_release_notes: true
+
+  fdroid-repo:
+    needs: build
+    if: always() && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+
+      - name: Install fdroidserver
+        run: |
+          sudo apt-get update && sudo apt-get install -y apksigner qrencode
+          pip install fdroidserver
+
+      - name: Collect APKs from all releases
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p site/repo
+          for tag in $(gh release list --limit 20 --json tagName -q '.[].tagName'); do
+            gh release download "$tag" --pattern '*.apk' --dir site/repo --skip-existing
+          done
+          ls -l site/repo
+
+      - name: Build F-Droid index
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        working-directory: site
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > keystore.jks
+          cp -r ../fdroid/metadata .
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"; NAME="${GITHUB_REPOSITORY#*/}"
+          cat > config.yml <<CFG
+          repo_url: https://$OWNER.github.io/$NAME/repo
+          repo_name: Fritz!Smarty
+          repo_description: F-Droid repo for Fritz!Smarty (FRITZ!Box thermostats).
+          archive_older: 0
+          keystore: keystore.jks
+          repo_keyalias: "$KEY_ALIAS"
+          keystorepass: "$STORE_PASS"
+          keypass: "$KEY_PASS"
+          keydname: CN=$OWNER
+          CFG
+          chmod 600 config.yml keystore.jks
+          fdroid update --create-metadata --pretty
+          # Landing page with the repo link + signing-key fingerprint
+          FP=$(keytool -list -v -keystore keystore.jks -storepass "$STORE_PASS" -alias "$KEY_ALIAS" | awk '/SHA256:/{print $2}' | tr -d ':')
+          rm -f keystore.jks config.yml
+          URL="https://$OWNER.github.io/$NAME/repo?fingerprint=$FP"
+          qrencode -s 8 -m 2 -o qr.png "$URL"
+          echo "<!doctype html><meta charset=utf-8><title>Fritz!Smarty F-Droid repo</title><h1>Fritz!Smarty</h1><p>Scan with F-Droid or tap the link:</p><p><img src=\"qr.png\" alt=\"F-Droid repo QR code\"></p><p><a href=\"fdroidrepos://${URL#https://}\">$URL</a></p>" > index.html
+          rm -rf metadata tmp
+
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@v4

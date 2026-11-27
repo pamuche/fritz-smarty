@@ -106,7 +106,7 @@ fun TemplateCard(t: FritzTemplate, names: List<String>, enabled: Boolean, onAppl
             val temps = if (t.comfort != null || t.eco != null)
                 "Komfort ${t.comfort?.let(HkrSettings::label) ?: "–"} · Absenk ${t.eco?.let(HkrSettings::label) ?: "–"}" else null
             temps?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-            t.plan?.let { p ->
+            (t.plan ?: de.smarty.fritz.data.fritz.WeekPlan().takeIf { "hkr_time_table" in t.applies })?.let { p ->
                 de.smarty.fritz.ui.plan.PlanPreview(de.smarty.fritz.ui.plan.PlanDraft(p, t.comfort ?: 7.5f, t.eco ?: 7.5f),
                     Modifier.padding(vertical = 4.dp), showTemperatures = false)
             }

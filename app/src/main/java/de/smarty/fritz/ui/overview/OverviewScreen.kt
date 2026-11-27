@@ -27,6 +27,7 @@ fun OverviewScreen(
     onOpen: (Thermostat) -> Unit,
     onSettings: () -> Unit,
     onTemplates: () -> Unit,
+    boxSwitcher: @Composable () -> Unit = {},
 ) {
     val state by vm.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
@@ -48,7 +49,7 @@ fun OverviewScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {},
+                title = boxSwitcher,
                 actions = {
                     IconButton(onClick = { vm.manualRefresh() }, enabled = !state.refreshing) {
                         Icon(Icons.Outlined.Refresh, "Aktualisieren")
@@ -232,5 +233,28 @@ private fun Stepper(label: String, value: String, onMinus: () -> Unit, onPlus: (
         Text(value, Modifier.width(96.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             style = MaterialTheme.typography.titleMedium)
         FilledTonalIconButton(onClick = onPlus, enabled = plusEnabled) { Icon(Icons.Outlined.Add, "mehr") }
+    }
+}
+
+/** Top-bar title: name of the active box; a dropdown to switch when more than one is configured. */
+@Composable
+fun BoxSwitcher(boxes: List<de.smarty.fritz.data.local.Box>, activeId: String?, onSelect: (String) -> Unit) {
+    val active = boxes.firstOrNull { it.id == activeId } ?: return
+    if (boxes.size < 2) { Text(active.label, maxLines = 1, overflow = TextOverflow.Ellipsis); return }
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }) {
+            Text(active.label, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Outlined.ArrowDropDown, "Box wechseln")
+        }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            boxes.forEach { b ->
+                DropdownMenuItem(
+                    text = { Text(b.label) },
+                    leadingIcon = { if (b.id == activeId) Icon(Icons.Outlined.Check, null) },
+                    onClick = { open = false; if (b.id != activeId) onSelect(b.id) },
+                )
+            }
+        }
     }
 }

@@ -1,0 +1,8 @@
+Categories:
+  - Connectivity
+License: Unknown
+Name: Fritz!Smarty
+Summary: Control FRITZ!Box smart thermostats
+Description: |-
+  Overview, history and weekly heating plans for FRITZ!DECT thermostats
+  connected to a FRITZ!Box, using the local AHA HTTP interface.

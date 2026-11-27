@@ -28,7 +28,7 @@ class FritzClient(
     private val slowHttp by lazy { http.newBuilder().readTimeout(40, TimeUnit.SECONDS).build() }
     private val mutex = Mutex()
     private var sid: String? = null
-    private var sidHost: String? = null
+    private var sidCreds: Credentials? = null
 
     private fun base(host: String): HttpUrl = "http://$host/".toHttpUrl()
 
@@ -59,8 +59,8 @@ class FritzClient(
 
     private suspend fun session(forceNew: Boolean = false): Pair<Credentials, String> = mutex.withLock {
         val c = credentials()
-        if (forceNew || sid == null || sidHost != c.host) {
-            sid = login(c); sidHost = c.host
+        if (forceNew || sid == null || sidCreds != c) {
+            sid = login(c); sidCreds = c
         }
         c to sid!!
     }
@@ -191,36 +191,40 @@ class FritzClient(
 
     suspend fun applyTemplate(t: FritzTemplate) { aha("applytemplate", t.ain) }
 
-    /**
-     * Creates a thermostat Vorlage like the web UI's wizard; returns the new template.
-     * The week plan is stored as on = Komfort, off = Absenk; [comfort]/[eco] (both or neither) are stored as the
-     * template's "Temperatur" part, otherwise each thermostat keeps its own temperatures.
-     */
-    suspend fun createTemplate(name: String, deviceIds: List<String>, plan: WeekPlan, comfort: Float? = null, eco: Float? = null): FritzTemplate {
+    /** Creates a thermostat Vorlage (week plan + Komfort/Absenk) like the web UI's wizard; returns the new template. */
+    suspend fun createTemplate(name: String, deviceIds: List<String>, plan: WeekPlan, comfort: Float, eco: Float): FritzTemplate {
         val before = templates().map { it.id }.toSet()
-        val form = linkedMapOf(
-            "page" to "sh_templ_assi", "new_or_old" to "new", "selType" to "hkr", "templ_name" to name,
-            "optionHkr" to "option", "overwrite_timer" to "on", "apply" to "",
-        )
-        if (comfort != null && eco != null) {
-            form["overwrite_temp"] = "on"
-            form["Heiztemp"] = fmt(comfort)
-            form["Absenktemp"] = fmt(eco)
-        }
-        deviceIds.forEach { form["child_dev_$it"] = it }
-        form += plan.toFormFields()
-        dataLua(form)
-        return templates().firstOrNull { it.id !in before }
+        dataLua(templateForm(name, deviceIds, plan, comfort, eco) + mapOf("page" to "sh_templ_assi", "new_or_old" to "new"))
+        val created = templates().firstOrNull { it.id !in before }
             ?: throw FritzException("FRITZ!Box hat die Vorlage nicht angelegt")
+        // The wizard may drop the temperatures; the edit page (as used by the web UI) stores them reliably.
+        if (created.comfort == comfort && created.eco == eco) return created
+        return updateTemplate(created, name, deviceIds, plan, comfort, eco)
     }
 
-    /** The box can't edit a Vorlage in place: create the new version first, then delete the old one. */
-    suspend fun replaceTemplate(
-        old: FritzTemplate, name: String, deviceIds: List<String>, plan: WeekPlan, comfort: Float? = null, eco: Float? = null,
+    /** Edits a Vorlage in place via the web UI's sh_templ_edit page; returns the re-read template. */
+    suspend fun updateTemplate(
+        t: FritzTemplate, name: String, deviceIds: List<String>, plan: WeekPlan, comfort: Float, eco: Float,
     ): FritzTemplate {
-        val created = createTemplate(name, deviceIds, plan, comfort, eco)
-        deleteTemplate(old)
-        return created
+        // The box only accepts the save after the edit page was opened, like the web UI does.
+        dataLua(mapOf("page" to "sh_templ_edit", "templ_id" to t.id, "selType" to "hkr", "back_to_page" to "sh_organize"))
+        // Mirrors the web UI's form; holiday/summer parts are sent disabled like the UI does when unused.
+        val r = dataLua(templateForm(name, deviceIds, plan, comfort, eco) + mapOf(
+            "page" to "sh_templ_edit", "templ_id" to t.id, "back_to_page" to "sh_organize",
+            "Holidaytemp" to fmt(eco), "HolidayEnabledCount" to "0", "SummerEnabledCount" to "0", "Roomtemp" to fmt(comfort),
+        ))
+        r.chunked(3000).forEach { android.util.Log.d("FritzClient", it) }
+        return templates().firstOrNull { it.id == t.id } ?: throw FritzException("Vorlage nach dem Speichern nicht gefunden")
+    }
+
+    private fun templateForm(name: String, deviceIds: List<String>, plan: WeekPlan, comfort: Float, eco: Float): Map<String, String> {
+        val form = linkedMapOf(
+            "selType" to "hkr", "templ_name" to name, "optionHkr" to "option", "overwrite_timer" to "on",
+            "Heiztemp" to fmt(comfort), "Absenktemp" to fmt(eco), "graphState" to "1", "apply" to "",
+        )
+        deviceIds.forEach { form["child_dev_$it"] = it }
+        form += plan.toFormFields()
+        return form
     }
 
     suspend fun deleteTemplate(t: FritzTemplate) {

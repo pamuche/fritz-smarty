@@ -49,7 +49,7 @@ fun TemplateEditScreen(vm: TemplateEditViewModel, onClose: (String?) -> Unit) {
 
             state.original?.extraParts?.takeIf { it.isNotEmpty() }?.let { parts ->
                 Text("Hinweis: Diese Vorlage enthält auch ${parts.mapNotNull(FritzTemplate::label).joinToString(", ")}. " +
-                    "Beim Speichern in der App werden nur Zeitschaltung und Temperaturen übernommen.",
+                    "Beim Speichern in der App werden nur Wochenplan und Temperaturen übernommen.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
 
@@ -66,17 +66,9 @@ fun TemplateEditScreen(vm: TemplateEditViewModel, onClose: (String?) -> Unit) {
             }
             HorizontalDivider()
             Text("Wochenplan", style = MaterialTheme.typography.titleSmall)
-            Row(Modifier.fillMaxWidth().clickable(enabled = !state.saving) { vm.setWithTemps(!state.withTemps) },
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("Temperaturen festlegen", Modifier.weight(1f))
-                Switch(state.withTemps, vm::setWithTemps, enabled = !state.saving)
-            }
-            Text(if (state.withTemps) "Orange = Komfort, grau = Absenk." else
-                "Orange = Komfort, grau = Absenk. Die Temperaturen stellt jeder Thermostat selbst ein.",
+            Text("Orange = Komfort, grau = Absenk.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            PlanEditorBody(state.draft, !state.saving, vm::change, onPainting = { painting = it }, showTemperatures = state.withTemps)
-            if (!state.isNew) Text("Die FRITZ!Box kann Vorlagen nicht ändern – beim Speichern wird sie neu angelegt und die alte gelöscht.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            PlanEditorBody(state.draft, !state.saving, vm::change, onPainting = { painting = it }, showTemperatures = true)
         }
     }
 }

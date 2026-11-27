@@ -17,10 +17,11 @@ data class HolidayRecord(val since: Long, val until: Long, val entries: List<Ent
     data class Entry(val deviceId: String, val ain: String, val name: String, val slot: Int)
 }
 
-/** Vacation state as JSON in the app's private storage; writes are atomic (temp file + rename). */
-class PlanStore(context: Context) {
-    private val vacationFile = File(context.filesDir, "vacation.json")
-    private val holidayFile = File(context.filesDir, "holiday.json")
+/** Vacation state of one box as JSON in the app's private storage; writes are atomic (temp file + rename). */
+class PlanStore(context: Context, boxId: String) {
+    private val suffix = if (boxId == SettingsStore.LEGACY_ID) "" else "-$boxId"
+    private val vacationFile = File(context.filesDir, "vacation$suffix.json")
+    private val holidayFile = File(context.filesDir, "holiday$suffix.json")
 
     private val _vacation = MutableStateFlow(loadVacation())
     val vacation: StateFlow<VacationBackup?> = _vacation

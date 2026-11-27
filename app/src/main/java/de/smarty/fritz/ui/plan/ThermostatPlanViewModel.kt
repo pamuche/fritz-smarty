@@ -61,7 +61,7 @@ class ThermostatPlanViewModel(private val fritz: FritzClient, vacation: Vacation
                 if (templateName != null) {
                     // A Vorlage targets devices; for a group use all its members.
                     val ids = t.group?.let { g -> fritz.thermostats().filter { it.group?.id == g.id }.map { it.id } } ?: listOf(t.id)
-                    fritz.createTemplate(templateName, ids, d.plan)
+                    fritz.createTemplate(templateName, ids, d.plan, d.comfort, d.eco)
                 }
             }.onSuccess {
                 _state.update {

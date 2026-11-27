@@ -1,4 +1,4 @@
-# CaRoMina Heat – FRITZ!Box Heizungssteuerung
+# Fritz!Smarty – FRITZ!Box Heizungssteuerung
 
 Android app (Kotlin, Jetpack Compose) for controlling FRITZ!DECT radiator thermostats (e.g. Comet DECT, FRITZ!DECT 301/302) through a FRITZ!Box on your home network. The app UI is in German.
 
@@ -101,20 +101,20 @@ Build:
 Add your keystore to `local.properties` (never commit it, and back up the keystore: without it you can't ship updates):
 
 ```properties
-RELEASE_STORE_FILE=/home/<you>/.android/caromina-heat-release.jks
+RELEASE_STORE_FILE=/home/<you>/.android/fritz-smarty-release.jks
 RELEASE_STORE_PASSWORD=...
-RELEASE_KEY_ALIAS=caromina
+RELEASE_KEY_ALIAS=fritz-smarty
 RELEASE_KEY_PASSWORD=...
 ```
 
 Create a keystore if you don't have one:
 
 ```bash
-keytool -genkeypair -keystore ~/.android/caromina-heat-release.jks -storetype PKCS12 \
-  -alias caromina -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=CaRoMina Heat"
+keytool -genkeypair -keystore ~/.android/fritz-smarty-release.jks -storetype PKCS12 \
+  -alias fritz-smarty -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Fritz!Smarty"
 ```
 
-Then run `./gradlew assembleRelease`. The output is `app/build/outputs/apk/release/app-release.apk`: signed, minified, not debuggable, and without the `FRITZ_USER`/`FRITZ_PASS` prefill. App ID `de.caromina.heat`. Debug builds use `de.caromina.heat.debug`, so both can be installed side by side.
+Then run `./gradlew assembleRelease`. The output is `app/build/outputs/apk/release/app-release.apk`: signed, minified, not debuggable, and without the `FRITZ_USER`/`FRITZ_PASS` prefill. App ID `de.smarty.fritz`. Debug builds use `de.smarty.fritz.debug`, so both can be installed side by side.
 
 ## How it talks to the FRITZ!Box
 
@@ -143,3 +143,27 @@ app/src/main/java/de/smarty/fritz/
 └─ ui/             overview, detail, plan editor, templates, settings, theme
 app/src/test/      unit tests with recorded FRITZ!OS 7.30 responses
 ```
+
+## Releases & F-Droid repo
+
+Push a tag `vX.Y.Z` to trigger [.github/workflows/release.yml](.github/workflows/release.yml). It
+builds a signed APK, attaches it to a GitHub Release, and publishes a self-hosted F-Droid repo to
+GitHub Pages. The version comes from the tag (`versionCode = X*10000 + Y*100 + Z`).
+
+One-time setup:
+1. Create a keystore (keep it safe; losing it means users must reinstall):
+   `keytool -genkeypair -v -keystore release.jks -alias smarty -keyalg RSA -keysize 4096 -validity 10000`
+2. Add repo secrets: `RELEASE_KEYSTORE_BASE64` (`base64 -w0 release.jks`), `RELEASE_STORE_PASSWORD`,
+   `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`.
+3. Settings → Pages → Source: **GitHub Actions**.
+4. `git tag v1.0.0 && git push origin v1.0.0`
+
+### Install via F-Droid
+
+Scan this QR code with F-Droid (Settings → Repositories → **+** → scan), or open
+<https://pamuche.github.io/fritz-smarty/> on your phone and tap the link:
+
+<img src="https://pamuche.github.io/fritz-smarty/qr.png" alt="F-Droid repo QR code" width="200">
+
+Manual repo URL: `https://pamuche.github.io/fritz-smarty/repo`
+(the QR code and landing page include the signing-key fingerprint).

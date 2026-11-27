@@ -27,7 +27,7 @@ data class FritzTemplate(
 
     companion object {
         fun label(part: String) = when (part) {
-            "hkr_time_table" -> "Zeitschaltung"
+            "hkr_time_table" -> "Wochenplan"
             "hkr_holidays" -> "Urlaub"
             "hkr_summer" -> "Heizung aus"
             "hkr_temperature" -> "Temperatur"

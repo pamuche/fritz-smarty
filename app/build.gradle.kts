@@ -9,17 +9,24 @@ plugins {
 val localProps = Properties().apply {
     rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
+// local.properties first, then environment (used by CI).
+fun prop(key: String): String? = localProps.getProperty(key) ?: System.getenv(key)
+
+// CI passes VERSION_NAME from the git tag (v1.2.3 -> 1.2.3); versionCode = 1_02_03 -> 10203.
+val appVersionName = prop("VERSION_NAME") ?: "1.0.0"
+val appVersionCode = appVersionName.split("-")[0].split(".").map { it.toInt() }
+    .let { (it + listOf(0, 0, 0)).take(3) }.let { (a, b, c) -> a * 10000 + b * 100 + c }
 
 android {
     namespace = "de.smarty.fritz"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "de.caromina.heat"
+        applicationId = "de.smarty.fritz"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
         // Dev-only prefill (from untracked local.properties); the app stores real creds encrypted.
         buildConfigField("String", "DEV_HOST", "\"${localProps.getProperty("FRITZ_HOST", "fritz.box")}\"")
         buildConfigField("String", "DEV_USER", "\"${localProps.getProperty("FRITZ_USER", "")}\"")
@@ -27,13 +34,13 @@ android {
     }
 
     signingConfigs {
-        // Keystore + passwords live in the untracked local.properties (see README).
-        localProps.getProperty("RELEASE_STORE_FILE")?.let { path ->
+        // Keystore + passwords live in the untracked local.properties or env vars (see README).
+        prop("RELEASE_STORE_FILE")?.let { path ->
             create("release") {
                 storeFile = file(path)
-                storePassword = localProps.getProperty("RELEASE_STORE_PASSWORD")
-                keyAlias = localProps.getProperty("RELEASE_KEY_ALIAS")
-                keyPassword = localProps.getProperty("RELEASE_KEY_PASSWORD")
+                storePassword = prop("RELEASE_STORE_PASSWORD")
+                keyAlias = prop("RELEASE_KEY_ALIAS")
+                keyPassword = prop("RELEASE_KEY_PASSWORD")
             }
         }
     }

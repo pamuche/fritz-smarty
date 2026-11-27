@@ -12,7 +12,7 @@ class TemplateParserTest {
         assertEquals("popo", t.name)
         assertEquals("tmp545AAE-42E586B8A", t.ain)
         assertEquals(4, t.deviceAins.size)
-        assertEquals("Urlaub · Zeitschaltung", t.appliesLabel)
+        assertEquals("Urlaub · Wochenplan", t.appliesLabel)
     }
 
     @Test fun readsPresetsAndPlanFromWebUiJson() {
