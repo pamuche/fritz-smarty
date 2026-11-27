@@ -1,0 +1,207 @@
+package de.smarty.fritz.data.fritz
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+data class Credentials(val host: String, val user: String, val password: String)
+
+/**
+ * FRITZ!Box AHA-HTTP client. Caches the SID and re-logs in transparently on 403 / invalid SID.
+ */
+class FritzClient(
+    private val credentials: suspend () -> Credentials,
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build(),
+) {
+    private val mutex = Mutex()
+    private var sid: String? = null
+    private var sidHost: String? = null
+
+    private fun base(host: String): HttpUrl = "http://$host/".toHttpUrl()
+
+    private fun get(url: HttpUrl): Pair<Int, String> {
+        http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            return r.code to (r.body?.string() ?: "")
+        }
+    }
+
+    private fun tag(xml: String, name: String) =
+        Regex("<$name>(.*?)</$name>", RegexOption.DOT_MATCHES_ALL).find(xml)?.groupValues?.get(1)
+
+    private suspend fun login(c: Credentials): String = withContext(Dispatchers.IO) {
+        val loginUrl = base(c.host).newBuilder().addPathSegment("login_sid.lua")
+            .addQueryParameter("version", "2").build()
+        val (_, first) = get(loginUrl)
+        val challenge = tag(first, "Challenge") ?: throw FritzException("Keine Login-Antwort von ${c.host}")
+        val blockTime = tag(first, "BlockTime")?.toIntOrNull() ?: 0
+        if (blockTime > 0) throw FritzAuthException("Login für $blockTime s gesperrt (zu viele Fehlversuche)")
+        val response = FritzAuth.response(challenge, c.password)
+        val (_, second) = get(loginUrl.newBuilder()
+            .addQueryParameter("username", c.user)
+            .addQueryParameter("response", response).build())
+        val newSid = tag(second, "SID")
+        if (newSid == null || newSid.all { it == '0' }) throw FritzAuthException("Benutzername oder Passwort falsch")
+        newSid
+    }
+
+    private suspend fun session(forceNew: Boolean = false): Pair<Credentials, String> = mutex.withLock {
+        val c = credentials()
+        if (forceNew || sid == null || sidHost != c.host) {
+            sid = login(c); sidHost = c.host
+        }
+        c to sid!!
+    }
+
+    /** Runs an AHA switchcmd, retrying once with a fresh SID. */
+    suspend fun aha(cmd: String, ain: String? = null, vararg params: Pair<String, String>): String {
+        suspend fun call(force: Boolean): Pair<Int, String> {
+            val (c, s) = session(force)
+            val url = base(c.host).newBuilder().addPathSegments("webservices/homeautoswitch.lua")
+                .addQueryParameter("switchcmd", cmd)
+                .addQueryParameter("sid", s)
+                .apply {
+                    ain?.let { addQueryParameter("ain", it) }
+                    params.forEach { (k, v) -> addQueryParameter(k, v) }
+                }.build()
+            return withContext(Dispatchers.IO) { get(url) }
+        }
+        try {
+            var (code, body) = call(false)
+            if (code == 403) {
+                val retry = call(true); code = retry.first; body = retry.second
+            }
+            if (code != 200) throw FritzException("FRITZ!Box antwortet mit HTTP $code auf $cmd")
+            return body
+        } catch (e: IOException) {
+            throw FritzException("FRITZ!Box nicht erreichbar: ${e.message}", e)
+        }
+    }
+
+    suspend fun thermostats(): List<Thermostat> {
+        val xml = aha("getdevicelistinfos")
+        val list = AhaXmlParser.thermostats(xml)
+        val groups = AhaXmlParser.groupsByMember(xml, list.associate { it.id to it.name })
+        return list.map { it.copy(group = groups[it.id]) }
+    }
+
+    suspend fun setTarget(ain: String, target: Target) {
+        aha("sethkrtsoll", ain, "param" to target.raw.toString())
+    }
+
+    suspend fun temperatureStats(ain: String): TemperatureStats? =
+        AhaXmlParser.temperatureStats(aha("getbasicdevicestats", ain))
+
+    suspend fun boxInfo(): BoxInfo = withContext(Dispatchers.IO) {
+        val c = credentials()
+        try {
+            val (code, body) = get(base(c.host).newBuilder().addPathSegment("jason_boxinfo.xml").build())
+            if (code != 200) throw FritzException("Box info: HTTP $code")
+            AhaXmlParser.boxInfo(body)
+        } catch (e: IOException) {
+            throw FritzException("FRITZ!Box nicht erreichbar: ${e.message}", e)
+        }
+    }
+
+    /** POST to /data.lua (web UI backend; needs the "FRITZ!Box Einstellungen" right). */
+    private suspend fun dataLua(params: Map<String, String>): String {
+        suspend fun call(force: Boolean): Pair<Int, String> {
+            val (c, s) = session(force)
+            val body = FormBody.Builder().apply {
+                add("xhr", "1"); add("sid", s); add("lang", "de")
+                params.forEach { (k, v) -> add(k, v) }
+            }.build()
+            val req = Request.Builder().url(base(c.host).newBuilder().addPathSegment("data.lua").build()).post(body).build()
+            return withContext(Dispatchers.IO) {
+                http.newCall(req).execute().use { r -> r.code to (r.body?.string() ?: "") }
+            }
+        }
+        try {
+            var (code, body) = call(false)
+            if (code == 403) { val r = call(true); code = r.first; body = r.second }
+            if (code == 403) throw FritzAuthException("Dem Benutzer fehlt die Berechtigung „FRITZ!Box Einstellungen“")
+            if (code != 200) throw FritzException("FRITZ!Box antwortet mit HTTP $code")
+            return body
+        } catch (e: IOException) {
+            throw FritzException("FRITZ!Box nicht erreichbar: ${e.message}", e)
+        }
+    }
+
+    suspend fun readSettings(deviceId: String): HkrSettings =
+        HkrPageParser.parse(deviceId, dataLua(mapOf("page" to "home_auto_hkr_edit", "device" to deviceId)))
+
+    /**
+     * Saves plan and/or comfort/eco temperatures. Re-reads the page first so every other setting
+     * (name, holidays, summer period, window detection …) is sent back unchanged, then verifies by reading back.
+     */
+    suspend fun writeSettings(deviceId: String, plan: WeekPlan? = null, comfort: Float? = null, eco: Float? = null): HkrSettings {
+        val current = readSettings(deviceId)
+        val form = current.fields.filterKeys { !it.startsWith("timer_") }.toMutableMap()
+        form["page"] = "home_auto_hkr_edit"
+        form["apply"] = ""
+        comfort?.let { form["Heiztemp"] = fmt(it) }
+        eco?.let { form["Absenktemp"] = fmt(it) }
+        form += (plan ?: current.plan).toFormFields()
+        dataLua(form)
+        val after = readSettings(deviceId)
+        val ok = after.plan == (plan ?: current.plan) &&
+            (comfort == null || after.comfort == comfort) && (eco == null || after.eco == eco)
+        if (!ok) throw FritzException("FRITZ!Box hat die Änderung nicht übernommen")
+        return after
+    }
+
+    private fun fmt(c: Float) = c.coerceIn(HkrSettings.OFF, HkrSettings.MAX).let {
+        if (it % 1f == 0f) it.toInt().toString() else it.toString()
+    }
+
+    // --- Vorlagen ---------------------------------------------------------------------------------
+
+    suspend fun templates(): List<FritzTemplate> {
+        val list = TemplateParser.list(aha("gettemplatelistinfos"))
+        val details = runCatching { TemplateParser.details(dataLua(mapOf("page" to "sh_organize"))) }.getOrDefault(emptyMap())
+        return list.map { t -> details[t.id]?.let { d -> t.copy(comfort = d.comfort, eco = d.eco, plan = d.plan) } ?: t }
+    }
+
+    suspend fun applyTemplate(t: FritzTemplate) { aha("applytemplate", t.ain) }
+
+    /** Creates a thermostat Vorlage (week plan + Komfort/Absenk) like the web UI's wizard; returns the new template. */
+    suspend fun createTemplate(name: String, deviceIds: List<String>, comfort: Float, eco: Float, plan: WeekPlan): FritzTemplate {
+        val before = templates().map { it.id }.toSet()
+        val form = linkedMapOf(
+            "page" to "sh_templ_assi", "new_or_old" to "new", "selType" to "hkr", "templ_name" to name,
+            "overwrite_timer" to "on", "Heiztemp" to fmt(comfort), "Absenktemp" to fmt(eco), "apply" to "",
+        )
+        deviceIds.forEach { form["child_dev_$it"] = it }
+        form += plan.toFormFields()
+        dataLua(form)
+        return templates().firstOrNull { it.id !in before }
+            ?: throw FritzException("FRITZ!Box hat die Vorlage nicht angelegt")
+    }
+
+    /** The box can't edit a Vorlage in place: create the new version first, then delete the old one. */
+    suspend fun replaceTemplate(old: FritzTemplate, name: String, deviceIds: List<String>, comfort: Float, eco: Float, plan: WeekPlan): FritzTemplate {
+        val created = createTemplate(name, deviceIds, comfort, eco, plan)
+        deleteTemplate(old)
+        return created
+    }
+
+    suspend fun deleteTemplate(t: FritzTemplate) {
+        val r = dataLua(mapOf("page" to "sh_organize", "deleteTemplate" to t.id))
+        if (!r.contains("\"success\":true")) throw FritzException("Vorlage konnte nicht gelöscht werden")
+    }
+
+    /** Validates credentials by forcing a fresh login. */
+    suspend fun testLogin() { session(forceNew = true) }
+
+    fun invalidate() { sid = null }
+}
