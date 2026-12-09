@@ -28,7 +28,13 @@ data class OverviewState(
     val vacationProgress: Pair<Float, String>? = null,
     /** Vacation mode state, null = off. */
     val vacation: de.smarty.fritz.data.VacationStatus? = null,
+    /** Vorlagen that target at least one thermostat. */
+    val templates: List<de.smarty.fritz.data.fritz.FritzTemplate> = emptyList(),
+    /** Template id currently being applied. */
+    val applying: String? = null,
 ) {
+    fun names(t: de.smarty.fritz.data.fritz.FritzTemplate) =
+        t.deviceAins.mapNotNull { a -> thermostats.firstOrNull { it.ain == a }?.name }
     fun targetOf(t: Thermostat) = pending[t.ain] ?: t.target
     val vacationActive get() = vacation != null
 }
@@ -40,6 +46,7 @@ class OverviewViewModel(private val fritz: FritzClient, private val vacation: Va
 
     init {
         viewModelScope.launch {
+            loadTemplates()
             vacation.status.collect { v -> _state.update { it.copy(vacation = v) } }
         }
     }
@@ -47,6 +54,7 @@ class OverviewViewModel(private val fritz: FritzClient, private val vacation: Va
     fun manualRefresh() = viewModelScope.launch {
         _state.update { it.copy(refreshing = true) }
         refresh().join()
+        loadTemplates()
         _state.update { it.copy(refreshing = false, info = if (it.error == null) "Aktualisiert" else it.info) }
     }
 
@@ -54,6 +62,22 @@ class OverviewViewModel(private val fritz: FritzClient, private val vacation: Va
         runCatching { fritz.thermostats() }
             .onSuccess { list -> _state.update { it.copy(thermostats = list, loading = false, error = null) } }
             .onFailure { e -> _state.update { it.copy(loading = false, error = e.message) } }
+    }
+
+    /** Templates change rarely and cost two requests: loaded at start, on pull-to-refresh and after applying. */
+    private suspend fun loadTemplates() {
+        runCatching { fritz.templates() }.onSuccess { list ->
+            _state.update { s -> s.copy(templates = list.filter { it.deviceAins.isNotEmpty() }) }
+        }
+    }
+
+    fun applyTemplate(t: de.smarty.fritz.data.fritz.FritzTemplate) = viewModelScope.launch {
+        _state.update { it.copy(applying = t.id, info = "Wende „${t.name}“ an …") }
+        runCatching { fritz.applyTemplate(t) }
+            .onSuccess { _state.update { it.copy(info = "„${t.name}“ angewendet – die Thermostate übernehmen es innerhalb von 15 Minuten") } }
+            .onFailure { e -> _state.update { it.copy(error = "Anwenden fehlgeschlagen: ${e.message}") } }
+        refresh().join()
+        _state.update { it.copy(applying = null) }
     }
 
     /** Poll while the screen is visible (called from a LaunchedEffect). */

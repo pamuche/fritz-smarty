@@ -88,6 +88,20 @@ fun OverviewScreen(
                         onCommit = { vm.commit(t.ain, it) },
                     )
                 }
+                if (state.templates.isNotEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Text("Vorlagen", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
+                    }
+                    items(state.templates, key = { "tpl-" + it.id }, span = { GridItemSpan(maxLineSpan) }) { t ->
+                        TemplateCard(
+                            t = t,
+                            thermostats = state.names(t),
+                            applying = state.applying == t.id,
+                            enabled = state.applying == null && !state.busy,
+                            onApply = { vm.applyTemplate(t) },
+                        )
+                    }
+                }
                 if (state.thermostats.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                     VacationCard(state.vacation, state.vacationProgress, enabled = !state.busy, onStart = { vm.setVacation(it) }, onStop = { vm.setVacation(null) })
                 }
@@ -140,6 +154,49 @@ private fun ThermostatCard(
                 color = MaterialTheme.colorScheme.error,
             )
         }
+    }
+}
+
+@Composable
+private fun TemplateCard(
+    t: de.smarty.fritz.data.fritz.FritzTemplate,
+    thermostats: List<String>,
+    applying: Boolean,
+    enabled: Boolean,
+    onApply: () -> Unit,
+) {
+    fun fmt(v: Float) = when {
+        v < 8f -> "Aus"
+        v > 28f -> "An"
+        else -> "%.1f °C".format(java.util.Locale.GERMAN, v)
+    }
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(t.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (t.comfort != null || t.eco != null) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    t.comfort?.let { TempChip(Icons.Outlined.WbSunny, "Komfort", fmt(it)) }
+                    t.eco?.let { TempChip(Icons.Outlined.DarkMode, "Absenk", fmt(it)) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Outlined.Thermostat, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(thermostats.ifEmpty { listOf("${t.deviceAins.size} Gerät(e)") }.joinToString(", "),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            if (applying) CircularProgressIndicator(Modifier.size(32.dp), strokeWidth = 3.dp)
+            else FilledTonalButton(onClick = onApply, enabled = enabled) { Text("Anwenden") }
+        }
+    }
+}
+
+@Composable
+private fun TempChip(icon: ImageVector, label: String, value: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Icon(icon, label, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
