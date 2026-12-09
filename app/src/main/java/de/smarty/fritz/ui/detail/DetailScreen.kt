@@ -9,6 +9,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -34,7 +35,11 @@ fun DetailScreen(vm: DetailViewModel, title: String, onBack: () -> Unit, onEditP
     val snackbar = remember { SnackbarHostState() }
     val scroll = rememberScrollState()
     var dragging by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { vm.pollForever() }
+    // Poll only while visible; restarting (screen on, app back in front) refreshes right away.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { vm.pollForever() }
+    }
     var returned by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (returned) vm.reload() else returned = true } // re-read after the editor
     val scope = rememberCoroutineScope()

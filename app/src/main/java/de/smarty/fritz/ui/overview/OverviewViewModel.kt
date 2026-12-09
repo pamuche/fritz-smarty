@@ -46,7 +46,6 @@ class OverviewViewModel(private val fritz: FritzClient, private val vacation: Va
 
     init {
         viewModelScope.launch {
-            loadTemplates()
             vacation.status.collect { v -> _state.update { it.copy(vacation = v) } }
         }
     }
@@ -80,8 +79,9 @@ class OverviewViewModel(private val fritz: FritzClient, private val vacation: Va
         _state.update { it.copy(applying = null) }
     }
 
-    /** Poll while the screen is visible (called from a LaunchedEffect). */
+    /** Poll while the screen is visible; restarted (with a fresh Vorlagen load) each time it comes back. */
     suspend fun pollForever(intervalMs: Long = 30_000) {
+        viewModelScope.launch { loadTemplates() }
         while (true) { refresh().join(); delay(intervalMs) }
     }
 
